@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import numpy as np
@@ -6,20 +7,24 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
-MODEL_PATH = PROJECT_DIR / "model" / "model.onnx"
+MODEL_PATH = os.getenv(
+    "MODEL_PATH", PROJECT_DIR / "model" / "model.onnx"
+)
 
+MODEL_NAME = os.getenv(
+    "MODEL_NAME", "fashion_mnist"
+)
+
+MODEL_VERSION = os.getenv(
+    "MODEL_VERSION", "1"
+)
 
 app = FastAPI()
 
 session = ort.InferenceSession(
-    MODEL_PATH
+    MODEL_PATH,
+    providers=["CPUExecutionProvider"]
 )
-class_to_label = {
-    0: "T-shirt/top", 1: "Trouser", 2: "Pullover",
-    3: "Dress",       4: "Coat",    5: "Sandal",
-    6: "Shirt",       7: "Sneaker", 8: "Bag", 
-    9: "Ankle boot",
-}
 
 
 @app.exception_handler(HTTPException)
@@ -56,21 +61,21 @@ def get_server_live_status():
     }
 
 
-@app.get("/v2/models/fashion_mnist_classifier/ready")
+@app.get(f"/v2/models/{MODEL_NAME}/ready")
 def get_model_ready_status():
     images = np.random.rand(1, 1, 28, 28)
     _, _ = predict(images)
     return {
-        "name": "Fashion-MNIST CNN Classifier",
+        "name": MODEL_NAME,
         "ready": True,
     }
 
 
-@app.get("/v2/models/fashion_mnist_classifier")
+@app.get(f"/v2/models/{MODEL_NAME}")
 def get_model_metadata():
     return {
-        "name": "Fashion-MNIST CNN Classifier",
-        "versions": ["1"],
+        "name": MODEL_NAME,
+        "versions": [MODEL_VERSION],
         "platform": "onnx_onnxv1",
         "inputs": [
             {
@@ -86,8 +91,8 @@ def get_model_metadata():
                 "shape": [-1, 10],
             },
             {
-                "name": "labels",
-                "datatype": "BYTES", 
+                "name": "classes",
+                "datatype": "UINT8", 
                 "shape": [-1]
             }
         ]
@@ -101,7 +106,7 @@ def predict(images):
     
     Returns:
         logits: np.ndarray shape of [batch, 10]
-        labels: list length of batch with class labels
+        classes: np.ndarray shape of [batch,]
 
     """
     mean = 0.2860
@@ -114,12 +119,9 @@ def predict(images):
     logits = logits.astype(np.float32)
 
     classes = np.argmax(logits, axis=1)
-    labels = [
-        class_to_label[int(cls)] 
-        for cls in classes
-    ]
+    classes = classes.astype(np.uint8)
 
-    return logits, labels
+    return logits, classes
 
 
 def validate_inference_inputs(inputs):
@@ -184,7 +186,7 @@ def validate_inference_inputs(inputs):
     return images
 
 
-def filter_inference_outputs(request, outputs):
+def filter_inference_outputs(request, outputs, available_tensors):
     requested_outputs = request.get("outputs")
 
     if requested_outputs is None:
@@ -195,14 +197,14 @@ def filter_inference_outputs(request, outputs):
     }
 
     if any(
-        name not in {"logits", "labels"}
+        name not in available_tensors
         for name in requested_tensors
     ):
         raise HTTPException(
             status_code=400,
             detail=f"""
             Requested tensors contain invalid name(s)
-            Available tensors are: logits, labels
+            Available tensors are: {available_tensors}
             Requested tensor names: {requested_tensors}
             """
         )
@@ -213,13 +215,13 @@ def filter_inference_outputs(request, outputs):
     ]
 
 
-@app.post("/v2/models/fashion_mnist_classifier/infer")
+@app.post(f"/v2/models/{MODEL_NAME}/infer")
 async def inference(request: Request):
     inference_request = await request.json()
     inputs = inference_request.get("inputs")
     
     images = validate_inference_inputs(inputs)
-    logits, labels = predict(images)
+    logits, classes = predict(images)
 
     outputs = [
         {
@@ -229,20 +231,27 @@ async def inference(request: Request):
             "data": logits.tolist()
         },
         {
-            "name": "labels",
-            "datatype": "BYTES",
-            "shape": [len(labels)],
-            "data": labels
+            "name": "classes",
+            "datatype": "UINT8",
+            "shape": list(classes.shape),
+            "data": classes.tolist()
         }
     ]
 
     outputs = filter_inference_outputs(
-        inference_request, outputs
+        inference_request, outputs, {"logits", "classes"}
     )
 
-    return {
-        "id": inference_request.get("id"),
-        "model_name": "fashion_mnist_classifier",
-        "model_version": "1",
+    response = {
+        "model_name": MODEL_NAME,
+        "model_version": MODEL_VERSION,
         "outputs": outputs
     }
+
+    if "id" in inference_request:
+        response["id"] = inference_request["id"]
+    
+    if "parameters" in inference_request:
+        response["parameters"] = inference_request["parameters"]
+    
+    return response
