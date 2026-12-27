@@ -38,10 +38,10 @@ async def http_exception_handler(request, exc):
     )
 
 
-@app.get("/v2/")
+@app.get("/v2")
 def get_server_metadata():
     return {
-        "name": "Fashion MNIST Classification Inference Server",
+        "name": "fashion-mnist-inference-server",
         "version": "1",
         "extensions": []
     }
@@ -50,7 +50,8 @@ def get_server_metadata():
 @app.get("/v2/health/ready")
 def get_server_ready_status():
     return {
-        "live": True
+        "live": True,
+        "ready": True
     }
 
 
@@ -62,9 +63,10 @@ def get_server_live_status():
 
 
 @app.get(f"/v2/models/{MODEL_NAME}/ready")
+@app.get(f"/v2/models/{MODEL_NAME}/versions/{MODEL_VERSION}/ready")
 def get_model_ready_status():
     images = np.random.rand(1, 1, 28, 28)
-    _, _ = predict(images)
+    _ = predict(images)
     return {
         "name": MODEL_NAME,
         "ready": True,
@@ -72,6 +74,7 @@ def get_model_ready_status():
 
 
 @app.get(f"/v2/models/{MODEL_NAME}")
+@app.get(f"/v2/models/{MODEL_NAME}/versions/{MODEL_VERSION}")
 def get_model_metadata():
     return {
         "name": MODEL_NAME,
@@ -216,6 +219,7 @@ def filter_inference_outputs(request, outputs, available_tensors):
 
 
 @app.post(f"/v2/models/{MODEL_NAME}/infer")
+@app.post(f"/v2/models/{MODEL_NAME}/versions/{MODEL_VERSION}/infer")
 async def inference(request: Request):
     inference_request = await request.json()
     inputs = inference_request.get("inputs")
